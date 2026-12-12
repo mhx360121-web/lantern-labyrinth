@@ -11,7 +11,7 @@
 // Node 22 runs this file directly: erasable TypeScript, standard library
 // only, no build step and no install.
 
-import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDossier } from './vendor/makefun-game.ts';
@@ -43,6 +43,31 @@ function countFiles(dir: string): number {
   return total;
 }
 
+/** Empty a directory without removing the directory itself. In the
+ *  grader, MAKEFUN_OUTPUT_DIR is a mount point owned by another user:
+ *  rmSync on it fails with EACCES, but its contents are ours to clear. */
+function clearContents(dir: string): void {
+  mkdirSync(dir, { recursive: true });
+  for (const entry of readdirSync(dir)) {
+    rmSync(join(dir, entry), { recursive: true, force: true });
+  }
+}
+
+/** cpSync preserves source modes; the grader mounts the repo read-only
+ *  (0444), so copied files would stay unwritable. Normalize modes so
+ *  the output is readable/writable regardless of the source mount. */
+function normalizeModes(dir: string): void {
+  chmodSync(dir, 0o755);
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      normalizeModes(path);
+    } else {
+      chmodSync(path, 0o644);
+    }
+  }
+}
+
 function main(): void {
   const gameDir = join(here, 'game');
   const shotsDir = join(here, 'screenshots');
@@ -53,10 +78,12 @@ function main(): void {
   }
 
   // Start from a clean output so stale files can never ride along.
-  rmSync(outDir, { recursive: true, force: true });
-  mkdirSync(outDir, { recursive: true });
+  // Never remove outDir itself: in the grader it is a mount point.
+  clearContents(outDir);
   cpSync(gameDir, join(outDir, 'game'), { recursive: true });
   cpSync(shotsDir, join(outDir, 'screenshots'), { recursive: true });
+  normalizeModes(join(outDir, 'game'));
+  normalizeModes(join(outDir, 'screenshots'));
 
   const dossier = buildDossier(outDir, GATE_CAPS);
   writeFileSync(join(outDir, 'dossier.json'), dossier);
@@ -65,7 +92,7 @@ function main(): void {
   if (shots.length < 3 || shots.length > 4) {
     throw new Error(`screenshots/ holds ${shots.length} images: the bounty wants 3 or 4`);
   }
-  console.log(`Lantern Labyrinth assembled in ${outDir}`);
+  console.log(`Lantern Labyrinth assembled in ${outDir} (output dir cleared in place, modes normalized)`);
   console.log(`  game/        ${countFiles(gameDir)} files`);
   console.log(`  screenshots/ ${shots.join(', ')}`);
   console.log(`  dossier.json ${dossier.length} bytes`);
